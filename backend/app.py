@@ -20,14 +20,31 @@ UPLOAD_FOLDER = 'storage'
 if not os.path.exists(UPLOAD_FOLDER):
     os.makedirs(UPLOAD_FOLDER)
 
-# Mock Database for User Profiles
-# In real app, this would be in Supabase or SQL
-user_profiles = {
-    'teacher1': {
-        'name': 'Amit Kumar',
-        'ref_image': 'teacher1.jpg' # We will check if this exists in storage
-    }
-}
+# Persistent User Profiles (Load from storage)
+user_profiles = {}
+
+def load_profiles():
+    global user_profiles
+    if not os.path.exists(UPLOAD_FOLDER):
+        os.makedirs(UPLOAD_FOLDER)
+    
+    # Simple strategy: Assume filename is teacher_id.jpg
+    # In real app, DB would map IDs to filenames. Here we just map ID -> ID.jpg
+    for filename in os.listdir(UPLOAD_FOLDER):
+        if filename.lower().endswith(('.jpg', '.jpeg', '.png')):
+            teacher_id = os.path.splitext(filename)[0]
+            # Avoid loading temp files
+            if teacher_id.startswith("temp_") or "attendance" in teacher_id:
+                continue
+            
+            user_profiles[teacher_id] = {
+                'name': 'Teacher ' + teacher_id, # Placeholder name
+                'ref_image': filename
+            }
+    print(f"Loaded {len(user_profiles)} profiles from disk.")
+
+# Load on startup
+load_profiles()
 
 API_KEY = "shiksha-secure-key-2024"
 
@@ -58,14 +75,116 @@ def home():
 def health():
     return jsonify({"status": "healthy", "face_rec_enabled": True})
 
+@app.route('/api/analyze_stream', methods=['POST'])
+def analyze_stream():
+    """
+    Analyzes a video frame for Smart Recording.
+    Returns: {"status": "RECORD" | "PAUSE", "reason": str}
+    """
+    if 'image' not in request.files:
+        return jsonify({"status": "PAUSE", "reason": "No image received"}), 400
+    
+    teacher_id = request.form.get('teacher_id')
+    # If no teacher_id provided or not found, we can strict pause or allow basic face detection
+    # For now, let's just default to basic "Is there ONE face?" if no teacher_id
+    
+    file = request.files['image']
+    # Save temp for processing
+    temp_path = os.path.join(UPLOAD_FOLDER, f"temp_stream_{int(time.time()*1000)}.jpg")
+    
+    # Helper for robust image loading
+    def load_image_robust(source):
+        try:
+            if isinstance(source, str):
+                img = Image.open(source)
+            else:
+                img = Image.open(source)
+            
+            img = img.convert('RGB')
+            arr = np.array(img)
+            # Ensure uint8 and contiguous array (crucial for dlib)
+            if arr.dtype != np.uint8:
+                arr = arr.astype(np.uint8)
+            return np.ascontiguousarray(arr)
+        except Exception as e:
+            print(f"Image load error: {e}")
+            return None
+
+    try:
+        if not FACE_REC_AVAILABLE:
+            return jsonify({"status": "RECORD", "reason": "Mock mode"})
+
+        # Load stream image
+        unknown_image = load_image_robust(file)
+        if unknown_image is None:
+             # Fail open if we can't read the frame
+             return jsonify({"status": "RECORD", "reason": "Frame read error - continuing"}), 200 # Return 200 to keep going
+
+        # Detect faces
+        face_locations = face_recognition.face_locations(unknown_image)
+        face_count = len(face_locations)
+        
+        # Rule 1: No Face or Multiple Faces
+        if face_count == 0:
+            result = {"status": "PAUSE", "reason": "No face detected"}
+        elif face_count > 1:
+            result = {"status": "PAUSE", "reason": "Multiple faces detected"}
+        else:
+            # Rule 2: Single Face - Verify Identity if teacher_id exists
+            if teacher_id and teacher_id in user_profiles:
+                ref_image_name = user_profiles[teacher_id].get('ref_image')
+                if ref_image_name:
+                    ref_image_path = os.path.join(UPLOAD_FOLDER, ref_image_name)
+                    if os.path.exists(ref_image_path):
+                        known_image = load_image_robust(ref_image_path)
+                        
+                        if known_image is not None:
+                            try:
+                                known_encodings = face_recognition.face_encodings(known_image)
+                                unknown_encodings = face_recognition.face_encodings(unknown_image)
+                                
+                                if len(known_encodings) > 0 and len(unknown_encodings) > 0:
+                                    match = face_recognition.compare_faces([known_encodings[0]], unknown_encodings[0])[0]
+                                    if match:
+                                        result = {"status": "RECORD", "reason": "Teacher verified"}
+                                    else:
+                                        result = {"status": "PAUSE", "reason": "Unauthorized person"}
+                                else:
+                                     # Could not encode - maybe blur or bad angle. Fail open? 
+                                     # Calling it 'Unauthorized' might be annoying if it's just a glitch.
+                                     # Let's say Unauthorized for safety, but log it.
+                                     result = {"status": "PAUSE", "reason": "Face verify failed"}
+                            except Exception as e:
+                                print(f"Encoding/Compare error: {e}")
+                                result = {"status": "RECORD", "reason": "Verification error - continuing"}
+                        else:
+                             result = {"status": "RECORD", "reason": "Ref image load error"}
+                    else:
+                        result = {"status": "RECORD", "reason": "Ref image missing"}
+                else:
+                    result = {"status": "RECORD", "reason": "Profile incomplete"}
+            else:
+                result = {"status": "RECORD", "reason": "Single face (no profile)"}
+
+        return jsonify(result)
+
+    except Exception as e:
+        print(f"CRITICAL ERROR in analyze_stream: {e}")
+        # FAIL OPEN: If logic crashes, just keep recording using the last inputs
+        return jsonify({"status": "RECORD", "reason": "System error - recording saved"}), 200
+
 @app.route('/api/verify_face', methods=['POST'])
 def verify_face():
     if 'image' not in request.files:
         return jsonify({"verified": False, "error": "No image provided"}), 400
     
     teacher_id = request.form.get('teacher_id')
+    
+    # Reload profiles to ensure fresh data
+    load_profiles()
+
     if not teacher_id or teacher_id not in user_profiles:
-         return jsonify({"verified": False, "error": "Unknown teacher"}), 404
+         return jsonify({"verified": False, "error": "Unknown teacher. Please register first."}), 404
 
     file = request.files['image']
     
@@ -83,7 +202,7 @@ def verify_face():
     try:
         # Helper to load image as RGB using PIL (Robust)
         def load_image_rgb(path):
-            print(f"DEBUG: Loading image from {path} using PIL")
+            # print(f"DEBUG: Loading image from {path} using PIL")
             try:
                 img = Image.open(path)
                 img = img.convert('RGB') # Standardize to RGB 3-channel
@@ -93,10 +212,10 @@ def verify_face():
 
         # Real Face Recognition
         known_image = load_image_rgb(ref_image_path)
-        print(f"DEBUG: Known Image Shape: {known_image.shape}, Dtype: {known_image.dtype}")
+        # print(f"DEBUG: Known Image Shape: {known_image.shape}, Dtype: {known_image.dtype}")
         
         unknown_image = load_image_rgb(temp_path)
-        print(f"DEBUG: Unknown Image Shape: {unknown_image.shape}, Dtype: {unknown_image.dtype}")
+        # print(f"DEBUG: Unknown Image Shape: {unknown_image.shape}, Dtype: {unknown_image.dtype}")
 
         if not FACE_REC_AVAILABLE:
             # Mock success for testing - assuming user is who they say they are if Face Rec is broken
@@ -162,11 +281,8 @@ def upload_reference():
     except Exception as e:
         print(f"Warning: Failed to normalize uploaded image: {e}")
 
-    # Update mock DB
-    if teacher_id not in user_profiles:
-        user_profiles[teacher_id] = {'name': 'Teacher', 'ref_image': filename}
-    else:
-        user_profiles[teacher_id]['ref_image'] = filename
+    # Update and Reload Profiles
+    load_profiles()
 
     return jsonify({"success": True, "path": filename})
 

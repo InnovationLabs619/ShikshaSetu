@@ -2,13 +2,37 @@ import React, { useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { Video, StopCircle, Download, MonitorPlay } from 'lucide-react';
 
-export default function SessionRecorder({ onRecordingComplete }) {
+export default function SessionRecorder({ onRecordingComplete, teacherId }) {
     const videoRef = useRef(null);
     const mediaRecorderRef = useRef(null);
     const [recording, setRecording] = useState(false);
     const [recordedChunks, setRecordedChunks] = useState([]);
     const [videoBlob, setVideoBlob] = useState(null);
     const [stream, setStream] = useState(null);
+    const [videoUrl, setVideoUrl] = useState(null);
+
+    // Smart Recording State
+    const [analysisStatus, setAnalysisStatus] = useState('idle'); // idle, recording, paused
+    const [pauseReason, setPauseReason] = useState('');
+    const analysisIntervalRef = useRef(null);
+
+    // Create/Revoke URL for videoBlob
+    React.useEffect(() => {
+        if (videoBlob) {
+            const url = URL.createObjectURL(videoBlob);
+            setVideoUrl(url);
+            return () => URL.revokeObjectURL(url);
+        } else {
+            setVideoUrl(null);
+        }
+    }, [videoBlob]);
+
+    // Re-attach stream to video element when returning to preview mode
+    React.useEffect(() => {
+        if (!videoBlob && videoRef.current && stream) {
+            videoRef.current.srcObject = stream;
+        }
+    }, [videoBlob, stream]);
 
     const startPreview = async () => {
         try {
@@ -35,8 +59,59 @@ export default function SessionRecorder({ onRecordingComplete }) {
             if (stream) {
                 stream.getTracks().forEach(track => track.stop());
             }
+            if (analysisIntervalRef.current) clearInterval(analysisIntervalRef.current);
         };
     }, []);
+
+    // Frame Analysis Loop
+    const analyzeFrame = async () => {
+        if (!stream || !videoRef.current) return;
+
+        try {
+            // Capture frame
+            const canvas = document.createElement('canvas');
+            canvas.width = videoRef.current.videoWidth;
+            canvas.height = videoRef.current.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(videoRef.current, 0, 0);
+
+            canvas.toBlob(async (blob) => {
+                if (!blob) return;
+
+                const formData = new FormData();
+                formData.append('image', blob);
+                if (teacherId) formData.append('teacher_id', teacherId);
+
+                try {
+                    const res = await fetch('http://localhost:5000/api/analyze_stream', {
+                        method: 'POST',
+                        headers: { 'X-API-KEY': 'shiksha-secure-key-2024' },
+                        body: formData
+                    });
+                    const data = await res.json();
+
+                    if (data.status === 'PAUSE') {
+                        setAnalysisStatus('paused');
+                        setPauseReason(data.reason);
+                        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+                            mediaRecorderRef.current.pause();
+                        }
+                    } else if (data.status === 'RECORD') {
+                        setAnalysisStatus('recording');
+                        setPauseReason('');
+                        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'paused') {
+                            mediaRecorderRef.current.resume();
+                        }
+                    }
+
+                } catch (err) {
+                    console.error("Analysis Error:", err);
+                }
+            }, 'image/jpeg', 0.8);
+        } catch (err) {
+            console.error("Frame capture error:", err);
+        }
+    };
 
     const startRecording = async () => {
         if (!stream) {
@@ -64,16 +139,21 @@ export default function SessionRecorder({ onRecordingComplete }) {
                 setVideoBlob(blob);
                 if (onRecordingComplete) onRecordingComplete(blob);
 
-                // Keep stream active for retakes unless explicitly stopped? 
-                // Unclear req, but let's NOT stop tracks here to allow new recording
-                // Actually, if we want to preview again, we keep tracks?
-                // The original code stopped tracks. Let's keep them so user can see themselves
-                // But if they download/leave, we should stop. 
-                // Let's rely on cleanup effect.
+                // Stop analysis
+                if (analysisIntervalRef.current) {
+                    clearInterval(analysisIntervalRef.current);
+                    analysisIntervalRef.current = null;
+                }
+                setAnalysisStatus('idle');
             };
 
             mediaRecorder.start();
             setRecording(true);
+            setAnalysisStatus('recording'); // Assume recording starts
+
+            // Start Analysis Loop
+            analysisIntervalRef.current = setInterval(analyzeFrame, 1000); // Check every 1s
+
         } catch (err) {
             console.error("Error starting recorder:", err);
         }
@@ -81,6 +161,7 @@ export default function SessionRecorder({ onRecordingComplete }) {
 
     const stopRecording = () => {
         if (mediaRecorderRef.current && recording) {
+            // If paused, resume briefly to stop correctly? calling stop on paused recorder works fine.
             mediaRecorderRef.current.stop();
             setRecording(false);
         }
@@ -110,15 +191,26 @@ export default function SessionRecorder({ onRecordingComplete }) {
                         className="w-full h-full object-cover"
                     />
                 ) : (
-                    <div className="w-full h-full flex items-center justify-center bg-slate-100 text-slate-500">
-                        <p>Recording Saved. ready to download.</p>
-                    </div>
+                    <video
+                        src={videoUrl}
+                        controls
+                        className="w-full h-full object-contain bg-black"
+                    />
                 )}
 
-                {recording && (
+                {/* Status Overlays */}
+                {recording && analysisStatus === 'recording' && (
                     <div className="absolute top-4 right-4 flex items-center gap-2 bg-red-600 text-white px-3 py-1 rounded-full text-sm animate-pulse">
                         <div className="w-2 h-2 rounded-full bg-white"></div>
                         Recording...
+                    </div>
+                )}
+
+                {recording && analysisStatus === 'paused' && (
+                    <div className="absolute inset-0 bg-black/60 flex flex-col items-center justify-center text-white backdrop-blur-sm">
+                        <StopCircle className="w-12 h-12 mb-2 text-yellow-400" />
+                        <h3 className="text-xl font-bold">Auto-Paused</h3>
+                        <p className="text-yellow-200">{pauseReason || "Smart Protection Active"}</p>
                     </div>
                 )}
             </div>
@@ -132,14 +224,14 @@ export default function SessionRecorder({ onRecordingComplete }) {
 
                 {recording && (
                     <Button onClick={stopRecording} variant="destructive" className="w-full sm:w-auto">
-                        <StopCircle className="mr-2 h-4 w-4" /> Stop Recording
+                        <StopCircle className="mr-2 h-4 w-4" /> Stop Session
                     </Button>
                 )}
 
                 {videoBlob && (
                     <div className="flex gap-2 w-full">
                         <Button onClick={downloadVideo} variant="outline" className="flex-1">
-                            <Download className="mr-2 h-4 w-4" /> Download Video
+                            <Download className="mr-2 h-4 w-4" /> Download
                         </Button>
                         <Button onClick={() => { setVideoBlob(null); setRecordedChunks([]); }} variant="ghost">
                             New Recording

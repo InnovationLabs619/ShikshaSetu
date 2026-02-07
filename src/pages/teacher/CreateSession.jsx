@@ -21,6 +21,10 @@ export default function CreateSession() {
     const [subject, setSubject] = useState("Mathematics");
     const [topic, setTopic] = useState("");
     const [period, setPeriod] = useState("");
+    const [scheduledAt, setScheduledAt] = useState("");
+
+    // Video State
+    const [recordedVideo, setRecordedVideo] = useState(null);
 
     // Use teacher_id from profile (merged into user object by TeacherProfile) or fallback
     const teacherId = user?.teacher_id || 'teacher1';
@@ -42,6 +46,27 @@ export default function CreateSession() {
 
         setLoading(true);
         try {
+            let videoUrl = null;
+
+            if (recordedVideo) {
+                // Upload Video
+                const fileName = `session_${user.id}_${Date.now()}.webm`;
+                const { data: uploadData, error: uploadError } = await supabase.storage
+                    .from('videos')
+                    .upload(fileName, recordedVideo);
+
+                if (uploadError) {
+                    console.error("Upload error:", uploadError);
+                    throw new Error("Failed to upload video. Please try again.");
+                }
+
+                const { data: urlData } = supabase.storage
+                    .from('videos')
+                    .getPublicUrl(fileName);
+
+                videoUrl = urlData.publicUrl;
+            }
+
             const newSession = {
                 teacher_id: user.id, // Links to auth.users (and profile)
                 school_id: schoolId,
@@ -50,7 +75,9 @@ export default function CreateSession() {
                 topics_covered: topic,
                 period: period || "Period 1",
                 duration_seconds: 0, // Initial
-                created_at: new Date()
+                created_at: new Date(),
+                scheduled_at: scheduledAt ? new Date(scheduledAt) : new Date(), // Use scheduled time or now
+                video_url: videoUrl
             };
 
             const { data, error } = await supabase
@@ -60,7 +87,7 @@ export default function CreateSession() {
 
             if (error) throw error;
 
-            alert('Session created successfully!');
+            alert(scheduledAt ? 'Session scheduled successfully!' : 'Session uploaded successfully!');
             navigate('/teacher/dashboard'); // Go to Dashboard to see it
         } catch (error) {
             console.error('Error creating session:', error);
@@ -156,30 +183,44 @@ export default function CreateSession() {
                             />
                         </div>
 
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium">Period (Optional)</label>
-                            <Input
-                                placeholder="e.g. Period 2"
-                                value={period}
-                                onChange={(e) => setPeriod(e.target.value)}
-                            />
+                        <div className="grid grid-cols-2 gap-4">
+                            <div className="space-y-2">
+                                <label className="text-sm font-medium">Period (Optional)</label>
+                                <Input
+                                    placeholder="e.g. Period 2"
+                                    value={period}
+                                    onChange={(e) => setPeriod(e.target.value)}
+                                />
+                            </div>
+                            <div className="space-y-2">
+                                <label className="text-sm font-medium">Schedule for (Optional)</label>
+                                <Input
+                                    type="datetime-local"
+                                    value={scheduledAt}
+                                    onChange={(e) => setScheduledAt(e.target.value)}
+                                    min={new Date().toISOString().slice(0, 16)}
+                                />
+                            </div>
                         </div>
 
-                        <div className="pt-4 pb-2">
-                            <p className="text-sm font-medium mb-2">Completion Mode</p>
-                            <SessionRecorder
-                                onRecordingComplete={(blob) => {
-                                    console.log("Recorded blob:", blob);
-                                    // Here we would upload the blob in a real app
-                                }}
-                            />
-                        </div>
+                        {!scheduledAt && (
+                            <div className="pt-4 pb-2">
+                                <p className="text-sm font-medium mb-2">Completion Mode</p>
+                                <SessionRecorder
+                                    teacherId={teacherId}
+                                    onRecordingComplete={(blob) => {
+                                        console.log("Recorded blob:", blob);
+                                        setRecordedVideo(blob);
+                                    }}
+                                />
+                            </div>
+                        )}
                     </form>
                 </CardContent>
                 <CardFooter className="justify-end space-x-2">
                     <Button variant="outline" onClick={() => navigate(-1)}>Cancel</Button>
                     <Button type="submit" form="create-session-form" disabled={loading || !isVerified}>
-                        {loading ? 'Creating...' : 'Create Session'}
+                        {loading ? 'Processing...' : (scheduledAt ? 'Schedule Session' : 'Create Session')}
                     </Button>
                 </CardFooter>
             </Card>
