@@ -10,7 +10,7 @@ export default function SessionRecorder({ onRecordingComplete }) {
     const [videoBlob, setVideoBlob] = useState(null);
     const [stream, setStream] = useState(null);
 
-    const startRecording = async () => {
+    const startPreview = async () => {
         try {
             const userStream = await navigator.mediaDevices.getUserMedia({
                 video: { width: 1280, height: 720 },
@@ -21,32 +21,61 @@ export default function SessionRecorder({ onRecordingComplete }) {
             if (videoRef.current) {
                 videoRef.current.srcObject = userStream;
             }
+        } catch (err) {
+            console.error("Error accessing camera:", err);
+            // alert("Could not access camera/microphone. Please check permissions."); 
+        }
+    };
 
-            const mediaRecorder = new MediaRecorder(userStream);
+    const chunksRef = useRef([]);
+
+    React.useEffect(() => {
+        startPreview();
+        return () => {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+        };
+    }, []);
+
+    const startRecording = async () => {
+        if (!stream) {
+            await startPreview();
+        }
+
+        // Ensure stream is ready
+        if (!stream) return;
+
+        chunksRef.current = []; // Reset chunks
+
+        try {
+            const mediaRecorder = new MediaRecorder(stream);
             mediaRecorderRef.current = mediaRecorder;
 
             mediaRecorder.ondataavailable = (event) => {
                 if (event.data.size > 0) {
-                    setRecordedChunks((prev) => [...prev, event.data]);
+                    chunksRef.current.push(event.data);
                 }
             };
 
             mediaRecorder.onstop = () => {
                 // Combine chunks into a blob
-                const blob = new Blob(recordedChunks, { type: 'video/webm' });
+                const blob = new Blob(chunksRef.current, { type: 'video/webm' });
                 setVideoBlob(blob);
                 if (onRecordingComplete) onRecordingComplete(blob);
 
-                // Stop all tracks
-                userStream.getTracks().forEach(track => track.stop());
-                setStream(null);
+                // Keep stream active for retakes unless explicitly stopped? 
+                // Unclear req, but let's NOT stop tracks here to allow new recording
+                // Actually, if we want to preview again, we keep tracks?
+                // The original code stopped tracks. Let's keep them so user can see themselves
+                // But if they download/leave, we should stop. 
+                // Let's rely on cleanup effect.
             };
 
             mediaRecorder.start();
             setRecording(true);
         } catch (err) {
-            console.error("Error accessing camera:", err);
-            alert("Could not access camera/microphone. Please check permissions.");
+            console.error("Error starting recorder:", err);
         }
     };
 

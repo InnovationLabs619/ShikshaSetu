@@ -26,9 +26,10 @@ function ProtectedRoute({ children, allowedRole }) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
-  if (allowedRole && user.role !== allowedRole) {
+  if (allowedRole && user.user_metadata?.role !== allowedRole) {
     // Redirect to their own dashboard if role mismatch
-    return <Navigate to={`/${user.role}/dashboard`} replace />;
+    const userRole = user.user_metadata?.role || 'teacher';
+    return <Navigate to={`/${userRole}/dashboard`} replace />;
   }
 
   return children;
@@ -77,6 +78,7 @@ function App() {
           </Route>
 
           <Route path="/" element={<Navigate to="/login" replace />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
         </Routes>
       </Router>
     </AuthProvider>

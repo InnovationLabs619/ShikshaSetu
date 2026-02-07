@@ -17,6 +17,9 @@ create table profiles (
   role user_role default 'student'::user_role,
   full_name text,
   school_id uuid references schools(id),
+  teacher_id text,
+  profile_image text,
+  updated_at timestamp with time zone default timezone('utc'::text, now()),
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
@@ -57,6 +60,14 @@ create policy "Admins can view all profiles" on profiles
   for select using ( 
     (select role from profiles where id = auth.uid()) = 'admin' 
   );
+
+-- Users can insert their own profile
+create policy "Users can insert own profile" on profiles
+  for insert with check ( auth.uid() = id );
+
+-- Users can update their own profile
+create policy "Users can update own profile" on profiles
+  for update using ( auth.uid() = id );
 
 -- Sessions:
 -- Teachers can insert their own sessions

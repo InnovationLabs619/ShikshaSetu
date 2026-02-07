@@ -7,12 +7,27 @@ import { Video, Upload, ArrowLeft } from 'lucide-react';
 import FaceCapture from '../../components/FaceCapture';
 import SessionRecorder from '../../components/SessionRecorder';
 
+import { useAuth } from '../../context/AuthContext';
+import { supabase } from '../../lib/supabase';
+
 export default function CreateSession() {
     const navigate = useNavigate();
+    const { user } = useAuth();
     const [loading, setLoading] = useState(false);
     const [isVerified, setIsVerified] = useState(false);
 
-    const handleSubmit = (e) => {
+    // Form State
+    const [classGrade, setClassGrade] = useState("Class 1");
+    const [subject, setSubject] = useState("Mathematics");
+    const [topic, setTopic] = useState("");
+    const [period, setPeriod] = useState("");
+
+    // Use teacher_id from profile (merged into user object by TeacherProfile) or fallback
+    const teacherId = user?.teacher_id || 'teacher1';
+    // Fallback school_id if not in profile yet (should be there if profile loaded)
+    const schoolId = user?.school_id || 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
+
+    const handleSubmit = async (e) => {
         e.preventDefault();
 
         if (!isVerified) {
@@ -20,12 +35,39 @@ export default function CreateSession() {
             return;
         }
 
+        if (!user) {
+            alert('You must be logged in to create a session.');
+            return;
+        }
+
         setLoading(true);
-        // Mock save
-        setTimeout(() => {
+        try {
+            const newSession = {
+                teacher_id: user.id, // Links to auth.users (and profile)
+                school_id: schoolId,
+                class_grade: classGrade,
+                subject: subject,
+                topics_covered: topic,
+                period: period || "Period 1",
+                duration_seconds: 0, // Initial
+                created_at: new Date()
+            };
+
+            const { data, error } = await supabase
+                .from('sessions')
+                .insert([newSession])
+                .select();
+
+            if (error) throw error;
+
+            alert('Session created successfully!');
+            navigate('/teacher/dashboard'); // Go to Dashboard to see it
+        } catch (error) {
+            console.error('Error creating session:', error);
+            alert(`Failed to create session: ${error.message}`);
+        } finally {
             setLoading(false);
-            navigate('/teacher/sessions');
-        }, 1000);
+        }
     };
 
     return (
@@ -44,10 +86,24 @@ export default function CreateSession() {
                     <CardTitle>1. Identity Verification</CardTitle>
                 </CardHeader>
                 <CardContent>
-                    <p className="text-sm text-slate-500 mb-4">
-                        To maintain attendance records, please verify your presence before starting the session.
-                    </p>
-                    <FaceCapture onVerify={setIsVerified} teacherId="teacher1" />
+                    {!isVerified ? (
+                        <>
+                            <p className="text-sm text-slate-500 mb-4">
+                                To maintain attendance records, please verify your presence before starting the session.
+                            </p>
+                            <FaceCapture onVerify={setIsVerified} teacherId={teacherId} />
+                        </>
+                    ) : (
+                        <div className="flex flex-col items-center justify-center p-6 bg-green-50 rounded-lg border border-green-100">
+                            <div className="h-16 w-16 bg-green-100 rounded-full flex items-center justify-center mb-4">
+                                <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-green-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                                </svg>
+                            </div>
+                            <h3 className="text-lg font-medium text-green-900">Identity Verified</h3>
+                            <p className="text-sm text-green-600 mt-1">Camera released for session recording.</p>
+                        </div>
+                    )}
                 </CardContent>
             </Card>
 
@@ -60,23 +116,31 @@ export default function CreateSession() {
                         <div className="grid grid-cols-2 gap-4">
                             <div className="space-y-2">
                                 <label className="text-sm font-medium">Class / Standard</label>
-                                <select className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
+                                <select
+                                    value={classGrade}
+                                    onChange={(e) => setClassGrade(e.target.value)}
+                                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                                >
                                     {[...Array(12)].map((_, i) => (
-                                        <option key={i + 1}>Class {i + 1}</option>
+                                        <option key={i + 1} value={`Class ${i + 1}`}>Class {i + 1}</option>
                                     ))}
                                 </select>
                             </div>
                             <div className="space-y-2">
                                 <label className="text-sm font-medium">Subject</label>
-                                <select className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2">
+                                <select
+                                    value={subject}
+                                    onChange={(e) => setSubject(e.target.value)}
+                                    className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                                >
                                     {[
                                         "Assamese", "Bengali", "Biology", "Business Studies",
                                         "Chemistry", "Computer Science", "Economics", "English",
                                         "Environmental Studies", "Geography", "Hindi", "History",
                                         "Mathematics", "Physics", "Political Science", "Sanskrit",
                                         "Science", "Social Studies", "Telugu"
-                                    ].map((subject) => (
-                                        <option key={subject}>{subject}</option>
+                                    ].map((subj) => (
+                                        <option key={subj} value={subj}>{subj}</option>
                                     ))}
                                 </select>
                             </div>
@@ -84,12 +148,21 @@ export default function CreateSession() {
 
                         <div className="space-y-2">
                             <label className="text-sm font-medium">Topic / Chapter Name</label>
-                            <Input placeholder="e.g. Trigonomerty - Introduction" required />
+                            <Input
+                                placeholder="e.g. Trigonomerty - Introduction"
+                                required
+                                value={topic}
+                                onChange={(e) => setTopic(e.target.value)}
+                            />
                         </div>
 
                         <div className="space-y-2">
                             <label className="text-sm font-medium">Period (Optional)</label>
-                            <Input placeholder="e.g. Period 2" />
+                            <Input
+                                placeholder="e.g. Period 2"
+                                value={period}
+                                onChange={(e) => setPeriod(e.target.value)}
+                            />
                         </div>
 
                         <div className="pt-4 pb-2">
@@ -98,7 +171,6 @@ export default function CreateSession() {
                                 onRecordingComplete={(blob) => {
                                     console.log("Recorded blob:", blob);
                                     // Here we would upload the blob in a real app
-                                    // For now, we assume the user downloads it
                                 }}
                             />
                         </div>
